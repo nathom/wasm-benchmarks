@@ -12,14 +12,16 @@ XOR delta encoding compresses animation frames by XOR'ing each frame with the pr
 
 Benchmarked on all Seurat animations (median of 10 runs, Node.js v22):
 
-| Animation | Dimensions | Bytes/Frame | JS Time | WASM Time | Speedup |
-|-----------|------------|-------------|---------|-----------|---------|
-| Small     | 50×50      | 7,500       | 0.79ms  | 0.15ms    | 5.3x    |
-| Mona      | 80×122     | 29,280      | 1.93ms  | 0.22ms    | 8.6x    |
-| Cherub    | 120×116    | 41,760      | 2.46ms  | 0.25ms    | 9.9x    |
-| Supper    | 180×79     | 42,660      | 3.53ms  | 0.39ms    | 9.1x    |
-| Creation  | 180×101    | 54,540      | 4.56ms  | 0.65ms    | 7.1x    |
-| Posts     | 200×112    | 67,200      | 7.10ms  | 0.90ms    | 7.9x    |
+| Animation | Dimensions | Bytes/Frame | JS (orig) | JS (opt)  | WASM      | Orig/WASM | Opt/WASM |
+|-----------|------------|-------------|-----------|-----------|-----------|-----------|----------|
+| Small     | 50×50      | 7,500       |    1.00ms |    0.22ms |    0.20ms |    5.07x  |   1.13x  |
+| Mona      | 80×122     | 29,280      |    2.46ms |    0.55ms |    0.33ms |    7.34x  |   1.63x  |
+| Cherub    | 120×116    | 41,760      |    3.09ms |    0.66ms |    0.33ms |    9.32x  |   1.97x  |
+| Supper    | 180×79     | 42,660      |    4.57ms |    1.02ms |    0.60ms |    7.57x  |   1.69x  |
+| Creation  | 180×101    | 54,540      |    5.87ms |    1.32ms |    0.98ms |    6.00x  |   1.35x  |
+| Posts     | 200×112    | 67,200      |    8.99ms |    1.98ms |    1.25ms |    7.20x  |   1.59x  |
+
+The original JS processes 1 byte at a time. The optimized JS uses `Uint32Array` views to XOR 4 bytes per iteration, reducing the WASM advantage from ~5-9x down to ~1.1-2x.
 
 ## Setup
 
@@ -61,7 +63,16 @@ for (uint32_t i = 0; i < chunks; i++) {
 }
 ```
 
-JavaScript can't reliably do this: even with typed arrays, the JIT can't guarantee alignment or eliminate bounds checks.
+JavaScript can approach similar performance using `Uint32Array` views on the same buffer to XOR 4 bytes per iteration:
+
+```js
+const input32 = new Uint32Array(input.buffer, input.byteOffset, input.byteLength >>> 2)
+const output32 = new Uint32Array(output.buffer, output.byteOffset, output.byteLength >>> 2)
+
+for (let i = 0; i < wordsPerFrame; i++) {
+    output32[currWord + i] = output32[prevWord + i] ^ input32[currWord + i]
+}
+```
 
 ## Requirements
 

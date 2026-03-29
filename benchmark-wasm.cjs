@@ -5,7 +5,7 @@
 
 const { performance } = require('perf_hooks')
 
-// JavaScript XOR decoder
+// JavaScript XOR decoder (original byte-by-byte)
 function jsXorBuffer(input, frameCount, bytesPerFrame) {
   const output = new Uint8Array(input.length)
   for (let i = 0; i < bytesPerFrame; i++) output[i] = input[i]
@@ -16,6 +16,52 @@ function jsXorBuffer(input, frameCount, bytesPerFrame) {
       output[currOffset + i] = output[prevOffset + i] ^ input[currOffset + i]
     }
   }
+  return output
+}
+
+// Optimized JavaScript XOR decoder (4 bytes at a time via Uint32Array)
+function jsXorBufferOptimized(input, frameCount, bytesPerFrame) {
+  const output = new Uint8Array(input.length)
+
+  // Copy first frame using TypedArray.set
+  output.set(input.subarray(0, bytesPerFrame))
+
+  const wordsPerFrame = bytesPerFrame >>> 2
+  const tailBytes = bytesPerFrame & 3
+
+  if (wordsPerFrame > 0) {
+    const input32 = new Uint32Array(input.buffer, input.byteOffset, input.byteLength >>> 2)
+    const output32 = new Uint32Array(output.buffer, output.byteOffset, output.byteLength >>> 2)
+
+    for (let frame = 1; frame < frameCount; frame++) {
+      const currByte = frame * bytesPerFrame
+      const prevByte = currByte - bytesPerFrame
+      const currWord = currByte >>> 2
+      const prevWord = prevByte >>> 2
+
+      for (let i = 0; i < wordsPerFrame; i++) {
+        output32[currWord + i] = output32[prevWord + i] ^ input32[currWord + i]
+      }
+
+      // Handle remaining bytes if bytesPerFrame is not a multiple of 4
+      if (tailBytes > 0) {
+        const tailStart = currByte + (wordsPerFrame << 2)
+        const prevTailStart = prevByte + (wordsPerFrame << 2)
+        for (let i = 0; i < tailBytes; i++) {
+          output[tailStart + i] = output[prevTailStart + i] ^ input[tailStart + i]
+        }
+      }
+    }
+  } else {
+    for (let frame = 1; frame < frameCount; frame++) {
+      const currOffset = frame * bytesPerFrame
+      const prevOffset = currOffset - bytesPerFrame
+      for (let i = 0; i < bytesPerFrame; i++) {
+        output[currOffset + i] = output[prevOffset + i] ^ input[currOffset + i]
+      }
+    }
+  }
+
   return output
 }
 
@@ -77,17 +123,32 @@ async function runBenchmarks() {
     { name: 'Posts', dims: '200×112', frames: 100, bytesPerFrame: 67200 },
   ]
 
-  console.log('| Animation | Dimensions | Bytes/Frame | JS Time | WASM Time | Speedup |')
-  console.log('|-----------|------------|-------------|---------|-----------|---------|')
+  // Verify optimized JS produces same results as original
+  console.log('Verifying optimized JS correctness...')
+  const verifyData = generateTestData(10, 100)
+  const origResult = jsXorBuffer(verifyData, 10, 100)
+  const optResult = jsXorBufferOptimized(verifyData, 10, 100)
+  for (let i = 0; i < origResult.length; i++) {
+    if (origResult[i] !== optResult[i]) {
+      console.error(`Mismatch at byte ${i}: ${origResult[i]} vs ${optResult[i]}`)
+      process.exit(1)
+    }
+  }
+  console.log('Correctness verified ✓\n')
+
+  console.log('| Animation | Dimensions | Bytes/Frame | JS (orig) | JS (opt)  | WASM      | Orig/WASM | Opt/WASM |')
+  console.log('|-----------|------------|-------------|-----------|-----------|-----------|-----------|----------|')
 
   for (const test of tests) {
     const testData = generateTestData(test.frames, test.bytesPerFrame)
 
     const jsTime = benchmark(() => jsXorBuffer(testData, test.frames, test.bytesPerFrame))
+    const jsOptTime = benchmark(() => jsXorBufferOptimized(testData, test.frames, test.bytesPerFrame))
     const wasmTime = benchmark(() => wasmXorBuffer(module, testData, test.frames, test.bytesPerFrame))
-    const speedup = jsTime / wasmTime
+    const origSpeedup = jsTime / wasmTime
+    const optSpeedup = jsOptTime / wasmTime
 
-    console.log(`| ${test.name.padEnd(9)} | ${test.dims.padEnd(10)} | ${test.bytesPerFrame.toLocaleString().padEnd(11)} | ${jsTime.toFixed(2)}ms  | ${wasmTime.toFixed(2)}ms   | ${speedup.toFixed(2)}x    |`)
+    console.log(`| ${test.name.padEnd(9)} | ${test.dims.padEnd(10)} | ${test.bytesPerFrame.toLocaleString().padEnd(11)} | ${jsTime.toFixed(2).padStart(7)}ms | ${jsOptTime.toFixed(2).padStart(7)}ms | ${wasmTime.toFixed(2).padStart(7)}ms | ${origSpeedup.toFixed(2).padStart(7)}x  | ${optSpeedup.toFixed(2).padStart(6)}x  |`)
   }
 
   console.log('\n=== Complete ===')
