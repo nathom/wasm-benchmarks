@@ -1,0 +1,6 @@
+{
+  "name": "wasm-benchmarks",
+  "version": "1.0.0",
+  "type": "commonjs",
+  "description": "XOR delta decoder benchmarks for Seurat animations"
+}
